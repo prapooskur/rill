@@ -1,0 +1,59 @@
+{
+  "endpoint": "http://127.0.0.1:18083",
+  "bytes_per_object": 268435456,
+  "concurrency": 4,
+  "rounds": [
+    {
+      "upload": {
+        "seconds": 0.7441084120000596,
+        "gbps": 11.54392888653342
+      },
+      "download": {
+        "seconds": 0.19541571800073143,
+        "gbps": 43.95723476024507
+      }
+    },
+    {
+      "upload": {
+        "seconds": 0.6860386380030832,
+        "gbps": 12.521065310553828
+      },
+      "download": {
+        "seconds": 0.19263192799917306,
+        "gbps": 44.59247582278716
+      }
+    },
+    {
+      "upload": {
+        "seconds": 0.4651363839984697,
+        "gbps": 18.467561101451615
+      },
+      "download": {
+        "seconds": 0.19479027499983204,
+        "gbps": 44.09837499334814
+      }
+    },
+    {
+      "upload": {
+        "seconds": 0.40859249200002523,
+        "gbps": 21.02323160651584
+      },
+      "download": {
+        "seconds": 0.19366189900028985,
+        "gbps": 44.3553153012671
+      }
+    },
+    {
+      "upload": {
+        "seconds": 0.4091205730001093,
+        "gbps": 20.996095427344116
+      },
+      "download": {
+        "seconds": 0.19034064899824443,
+        "gbps": 45.12927026995283
+      }
+    }
+  ],
+  "note": "HTTP application payload rate. Includes server commit/sync for upload; download may be page-cache resident. Does not prove physical NIC throughput.",
+  "sha256_verified": true
+}

@@ -1,0 +1,24 @@
+services:
+  pocket:
+    build: .
+    image: pocket:local
+    restart: unless-stopped
+    ports:
+      - "${POCKET_PORT:-8080}:8080"
+    environment:
+      POCKET_ACCESS_KEY: ${POCKET_ACCESS_KEY:?Set POCKET_ACCESS_KEY in .env}
+      POCKET_SECRET_KEY: ${POCKET_SECRET_KEY:?Set POCKET_SECRET_KEY in .env}
+      POCKET_DURABLE: ${POCKET_DURABLE:-true}
+      POCKET_MAX_REQUESTS: ${POCKET_MAX_REQUESTS:-128}
+    volumes:
+      - pocket-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 35s
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+volumes:
+  pocket-data:

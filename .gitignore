@@ -1,0 +1,10 @@
+/pocket
+/data/
+/.env
+/.venv/
+/bench-results/
+
+/target/
+/__pycache__/
+/tests/__pycache__/
+/.pytest_cache/
