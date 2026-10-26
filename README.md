@@ -1,108 +1,190 @@
 # Pocket
 
-A small Rust file server inspired by copyparty: a plain browser file list, resumable uploads, and a path-style S3 API over the same storage. One executable, one container, no JavaScript framework, CDN, database service, or external assets.
+**A compact file server inspired by copyparty.** Pocket pairs a minimal web UI with an S3-compatible API in one small Rust container.
 
-## Run
+Browse, upload, download, and resume transfers from a minimal browser interface, or use the AWS CLI, boto3, and other S3 clients against the same files.
 
-```sh
+## Contents
+
+- [Screenshots](#screenshots)
+- [Quick start](#quick-start)
+- [Use an S3 client](#use-an-s3-client)
+- [Features](#features)
+- [S3 compatibility](#s3-compatibility)
+- [Storage and safety](#storage-and-safety)
+- [Configuration](#configuration)
+- [Performance](#performance)
+- [Build and development](#build-and-development)
+
+## Screenshots
+
+Screenshots below show the running app with sample data. The upload examples show real progress and a paused multipart upload.
+
+<table>
+<tr>
+<td width="50%"><strong>Buckets</strong><br><img src="docs/screenshots/01-buckets.png" alt="Bucket list with the option to create a bucket" width="100%"></td>
+<td width="50%"><strong>File browser</strong><br><img src="docs/screenshots/02-file-browser.png" alt="Bucket contents with folder links, file sizes, and file actions" width="100%"></td>
+</tr>
+<tr>
+<td width="50%"><strong>Folders</strong><br><img src="docs/screenshots/03-folder-listing.png" alt="Nested folder with files and a breadcrumb path" width="100%"></td>
+<td width="50%"><strong>Upload progress</strong><br><img src="docs/screenshots/04-upload-progress.png" alt="Large file upload in progress with byte counter and pause control" width="100%"></td>
+</tr>
+<tr>
+<td width="50%"><strong>Pause and resume</strong><br><img src="docs/screenshots/05-resumable-upload.png" alt="Paused upload ready to resume after selecting the same file again" width="100%"></td>
+<td width="50%"><strong>S3 API</strong><br><img src="docs/screenshots/06-s3-api.png" alt="Real AWS CLI commands listing buckets and files and downloading an S3 byte range" width="100%"></td>
+</tr>
+</table>
+
+## Quick start
+
+Docker Compose builds and starts Pocket with a persistent volume:
+
+~~~sh
 cp .env.example .env
-# Edit .env: choose an access key and a random secret of at least 16 characters.
-# For example, generate the secret with: openssl rand -hex 24
+~~~
+
+Edit .env and set a private access key and a strong secret. Generate a secret with:
+
+~~~sh
+openssl rand -hex 32
+~~~
+
+Then start the server:
+
+~~~sh
 docker compose up -d --build
-```
+~~~
 
-Open **http://localhost:8080/_ui/**. The browser login uses `POCKET_ACCESS_KEY` as its username and `POCKET_SECRET_KEY` as its password. Create a bucket, open it, and select files. Transfers use three parallel multipart requests, retry temporary failures, and retain completed parts across server restarts. Pause or reload, then reselect the **same original files** to resume. The browser remembers uploads in local storage; “Discard saved uploads here” releases abandoned parts. Resume identity uses file name, size, modification time, and sampled content, so it is not a full-file identity proof.
+Open [http://localhost:8080/_ui/](http://localhost:8080/_ui/) and sign in with the access key and secret from <code>.env</code>. The S3 endpoint is [http://localhost:8080](http://localhost:8080). In the file browser, click a file name to download it.
 
-The Compose volume `pocket-data` stores both data and metadata. `docker compose down` retains it; `docker compose down -v` deletes it. The container runs as UID/GID 65532, with a read-only root filesystem and no Linux capabilities. To use a bind mount instead, give that UID write access to the data directory first.
+Compose stores files and metadata in the persistent pocket-data volume. **docker compose down** keeps the volume; **docker compose down -v** deletes it. The container runs as an unprivileged user with a read-only root filesystem.
 
-The listener uses HTTP. Put it behind your HTTPS ingress before sending credentials over an untrusted network. Keep request buffering disabled and configure long upload timeouts at the ingress. The application does not impose a transfer deadline on slow connections. The service is a **single-user store**: the configured credentials can read, overwrite, and delete all objects. No anonymous access is enabled.
+Pocket is a **single-user store**: its one configured credential can read, add, overwrite, and delete every object. It does not provide per-user permissions or public listings. Presigned URLs grant temporary access to a specific object.
 
-## S3 clients
+The built-in listener uses HTTP. Put Pocket behind HTTPS before sending credentials over an untrusted network. At a reverse proxy, disable request buffering and allow long upload times.
 
-The endpoint is **http://localhost:8080**, with path-style addressing and region `us-east-1`. Signature V4, presigned requests, and AWS chunked request bodies are handled by [s3s](https://github.com/Nugine/s3s).
+## Use an S3 client
 
-```sh
-export AWS_ACCESS_KEY_ID=pocket
-export AWS_SECRET_ACCESS_KEY='your-secret-from-.env'
+Pocket uses path-style S3 URLs and region us-east-1. Configure your client with the endpoint and credentials from .env.
+
+~~~sh
+export AWS_ACCESS_KEY_ID=your-access-key
+export AWS_SECRET_ACCESS_KEY=your-secret
 export AWS_DEFAULT_REGION=us-east-1
+
 aws --endpoint-url http://localhost:8080 s3 mb s3://files
 aws --endpoint-url http://localhost:8080 s3 cp large.iso s3://files/
 aws --endpoint-url http://localhost:8080 s3 ls s3://files/
-aws --endpoint-url http://localhost:8080 s3 cp s3://files/large.iso ./download.iso
-```
+aws --endpoint-url http://localhost:8080 s3 cp s3://files/large.iso ./large.iso
+~~~
 
-For boto3:
+Boto3 works with the same endpoint:
 
-```python
+~~~python
 import boto3
 from botocore.config import Config
+
 s3 = boto3.client(
-    's3', endpoint_url='http://localhost:8080',
-    aws_access_key_id='pocket', aws_secret_access_key='your-secret-from-.env',
-    region_name='us-east-1', config=Config(s3={'addressing_style': 'path'}),
+    "s3",
+    endpoint_url="http://localhost:8080",
+    aws_access_key_id="your-access-key",
+    aws_secret_access_key="your-secret",
+    region_name="us-east-1",
+    config=Config(s3={"addressing_style": "path"}),
 )
-s3.upload_file('large.iso', 'files', 'large.iso')
-```
 
-Implemented operations:
+s3.upload_file("large.iso", "files", "large.iso")
+s3.download_file("files", "large.iso", "download.iso")
+~~~
 
-- Create, list, head, and delete buckets; get bucket location.
-- Put, get, head, copy, and delete objects; batch delete.
-- ListObjects and ListObjectsV2 with prefix, delimiter, and pagination.
-- Initiate, upload, copy, list parts, complete, list uploads, and abort multipart uploads.
-- Single byte ranges and suffix ranges; ETag and date read conditions; atomic conditional writes.
-- Content type, cache control, content disposition, content encoding, content language, and user metadata.
-- Content-MD5 verification and S3 checksums on single PUTs and parts. Multipart composite CRC32, CRC32C, SHA1, and SHA256 checksums.
+The S3 layer handles request signing and streaming; Pocket stores the objects locally. Presigned GET/PUT URLs work for sharing with clients that can reach the server. The bucket and object you see in the browser are the same resources clients see over S3.
 
-This is the file-transfer portion of S3, not the entire AWS product. Versioning, IAM policies, ACLs, server-side encryption, object locking, tagging, notifications, lifecycle rules, virtual-host addressing, browser POST policies, and full-object multipart checksums are not implemented. Unsupported operations return an S3 `NotImplemented` error. Do not configure unsupported storage features on clients. Objects are limited to 5 GiB per single PUT/part and 5 TiB per completed multipart upload, with up to 10,000 parts. All but the final part must be at least 5 MiB. XML requests are capped at 2 MiB and individual AWS signed chunks at 16 MiB.
+## Features
 
-ETags are opaque BLAKE3 identifiers (multipart identifiers include a part-count suffix), **not MD5 digests**. Use the checksum fields or Content-MD5 for integrity checks. Clients must not assume an ETag is an MD5 hash.
+- Small, dependency-free browser UI with bucket and folder navigation.
+- Streaming uploads and downloads; files are not buffered in memory in full.
+- Resumable multipart uploads. The UI uploads three parts concurrently, retries temporary failures, and can resume completed parts after a disconnect or restart. Reselect the same original file to resume. The browser stores upload IDs in local storage and matches files by name, size, modification time, and sampled content.
+- S3 byte-range downloads, object metadata, listings, presigned URLs, and conditional requests.
+- Atomic replacement: a new object appears only after its body and checksums pass verification.
+- Durable writes by default, with multipart state kept across restarts.
+- Compressed and cached UI assets. The embedded HTML and JavaScript total about 4 KB compressed.
 
-## Storage and durability
+## S3 compatibility
 
-`POCKET_DATA` contains a SQLite index and immutable blobs. Keys are indexed as UTF-8 strings, not interpreted as filesystem paths; keys like `a`, `a/b`, and `../name` can coexist without escaping storage. Data files are not intended to be renamed or edited manually. Access them through the browser or S3 API.
+Implemented operations cover common object storage workflows:
 
-Each upload writes a new blob. It becomes visible only after its body and checksums have been verified and the index has committed. Concurrent readers keep an open descriptor to the prior blob. By default, the server syncs the blob and containing directory before committing SQLite with `synchronous=FULL`. Replacements are atomic, failed uploads preserve the previous object, and multipart parts survive restarts. A directory lock prevents two processes from opening the same store. Startup removes unreferenced blobs left by interrupted work; active multipart uploads remain until completed or explicitly aborted.
+| Area | Supported |
+|---|---|
+| Buckets | Create, list, head, delete, and get location |
+| Objects | Put, get, head, copy, delete, and batch delete |
+| Listings | ListObjects and ListObjectsV2 with prefixes, delimiters, and pagination |
+| Multipart | Initiate, upload and copy parts, list parts/uploads, complete, and abort |
+| Reads | Single byte ranges, suffix ranges, ETag conditions, and date conditions |
+| Writes | Atomic If-Match and If-None-Match; Content-MD5 validation |
+| Checksums | S3 checksums on PUTs and parts; multipart composite CRC32, CRC32C, SHA1, and SHA256 |
+| Metadata | Content type, cache control, disposition, encoding, language, and user metadata |
 
-Stop the service before backing up **the entire data directory**, including the index and any SQLite WAL files. Do not back up blobs alone. Leave room for multipart assembly: completing an upload can temporarily need space for both its parts and final object. Completion uses the OS file-copy path, which can exploit filesystem copy acceleration where available.
+This is an S3-compatible **file-transfer API**, not a replacement for every AWS S3 feature. Versioning, IAM policies, ACLs, server-side encryption, object locking, tagging, notifications, lifecycle rules, virtual-hosted bucket URLs, browser POST policies, and full-object multipart checksums are not implemented. Unsupported operations or storage guarantees fail explicitly.
+
+Limits: 5 GiB per single PUT or part; 5 TiB per completed multipart object; at most 10,000 parts; every part except the last must be at least 5 MiB. S3 XML request bodies are capped at 2 MiB and AWS signed chunks at 16 MiB.
+
+**ETags are BLAKE3 identifiers, not MD5 hashes.** Multipart ETags also include the part count. Use S3 checksum fields or Content-MD5 when an MD5-compatible integrity check is required.
+
+## Storage and safety
+
+Pocket keeps a SQLite index and immutable object blobs under the data directory. S3 keys are indexed as UTF-8 strings, not treated as paths, so names like a, a/b, and ../name can coexist safely. Do not rename or edit storage files manually.
+
+With the default durable mode, Pocket syncs each completed blob before acknowledging the write and uses SQLite FULL synchronous mode. Failed uploads keep the prior object intact. Startup removes unreferenced blobs left by interrupted writes; incomplete multipart uploads remain available until completed or aborted.
+
+Stop Pocket before backing up the entire data directory, including the index and SQLite WAL files. Multipart completion temporarily needs storage for both parts and the assembled object.
 
 ## Configuration
 
-| Environment variable | Default | Meaning |
+| Variable | Default | Description |
 |---|---|---|
-| `POCKET_ACCESS_KEY` | required | S3 access key / browser username; no colon |
-| `POCKET_SECRET_KEY` | required | S3 secret / browser password; at least 16 characters |
-| `POCKET_DATA` | `data` (`/data` in Docker) | Exclusive data directory |
-| `POCKET_ADDR` | `0.0.0.0:8080` | Listen address |
-| `POCKET_DURABLE` | `true` | Sync data before acknowledging writes; `false` permits loss after power failure |
-| `POCKET_THREADS` | available CPUs | Tokio worker count; `0` selects available CPUs |
-| `POCKET_MAX_REQUESTS` | `128` | Concurrent requests, including streaming response bodies |
-| `POCKET_PORT` | `8080` | Compose host port only |
+| <code>POCKET_ACCESS_KEY</code> | Required | S3 access key and browser username; cannot contain a colon |
+| <code>POCKET_SECRET_KEY</code> | Required | S3 secret and browser password; at least 16 characters |
+| <code>POCKET_DATA</code> | data (/data in Docker) | Data directory; only one server process may use it |
+| <code>POCKET_ADDR</code> | 0.0.0.0:8080 | Listen address |
+| <code>POCKET_DURABLE</code> | true | Sync data before confirming writes |
+| <code>POCKET_THREADS</code> | Available CPUs | Tokio worker count; 0 uses the runtime default |
+| <code>POCKET_MAX_REQUESTS</code> | 128 | Maximum concurrent active requests and streams |
+| <code>POCKET_PORT</code> | 8080 | Host port in Docker Compose |
 
-The listener admits up to 1,024 TCP connections and gives clients 30 seconds to finish request headers. Extra active requests receive 503 and can be retried. SIGINT/SIGTERM allow up to 30 seconds for transfers to finish. Unfinished uploads never replace committed files. `pocket healthcheck` probes the listener; Compose uses the built-in Docker health check.
+## Performance
 
-## Throughput
+Pocket is built to stream large transfers without whole-file buffering. It uses 1 MiB transfer buffers, asynchronous file I/O, backpressure, and concurrent multipart transfers.
 
-The design targets 10GbE with fast storage and multiple transfers: 1 MiB transfer buffers, asynchronous disk I/O, streaming checksums, backpressure, immutable reads, and no whole-file buffering. The browser uploads three parts concurrently; S3 tools can use more parallelism. The embedded HTML and JavaScript are gzip-compressed and conditionally cached; file data is streamed without compression.
+A loopback benchmark inside the development container exceeded 10 Gb/s for both upload and download with four concurrent transfers on a 4 GiB memory-backed filesystem. That result demonstrates the application envelope; it does **not** establish sustained throughput on physical 10GbE or persistent storage. A single transfer did not consistently reach 10 Gb/s. For measured results and reproduction steps, see [performance notes](docs/performance.md).
 
-**A physical 10GbE result still needs to be measured on the deployment hardware.** Local container measurements demonstrate the software envelope, but memory-backed storage and page-cache downloads do not establish sustained disk or network throughput. See [performance notes](docs/performance.md) for recorded results and reproduction commands.
+For 10GbE deployments, test across the actual link and data volume with durability enabled. Storage needs to sustain at least 1.25 GB/s, with headroom for syncing and multipart assembly. Client speed, CPU limits, TLS, and filesystem behavior also affect throughput.
 
-For sustained 10GbE, provision storage capable of at least 1.25 GB/s reads and writes (with headroom for checksums, syncs, and multipart assembly), adequate CPU, and a client that can generate that load. Keep data on a local volume instead of the container writable layer. TLS, CPU quotas, filesystem behavior, and client settings can all become the limit. Disabling durability trades away crash safety; it is not the default performance recommendation.
+## Build and development
 
-## Build and test
+Requirements: Rust 1.96+, a C compiler for bundled SQLite, and Linux or Unix.
 
-Rust 1.96 or newer, a C compiler for bundled SQLite, and a Linux/Unix host are required. The Dockerfile builds a static musl executable and uses a scratch runtime image.
-
-```sh
+~~~sh
 cargo build --locked --release
-POCKET_ACCESS_KEY=pocket POCKET_SECRET_KEY=replace-with-your-secret target/release/pocket
+POCKET_ACCESS_KEY=pocket POCKET_SECRET_KEY=replace-with-a-long-secret target/release/pocket
+~~~
 
+Run the integration and browser tests:
+
+~~~sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+
 python3 -m venv .venv
 .venv/bin/pip install -r tests/requirements.txt
 .venv/bin/playwright install --with-deps chromium
 .venv/bin/pytest -q tests
-```
+~~~
 
-Tests launch isolated servers and exercise real boto3 requests and Chromium interactions: credentials, presigning, default SDK checksums, multipart transfers, restart/resume, failed-body atomicity, conditional-write races, ranges, listing pagination, and browser upload/download/delete. Set `POCKET_BINARY` to test a different executable. After `docker build -t pocket:rust .`, run `.venv/bin/python scripts/check-container.py` to verify the Compose deployment and persistent volume. Test credentials are ephemeral and are not production defaults.
+The Dockerfile builds a static musl executable into a scratch runtime image. To check the Compose container and volume persistence after building it:
+
+~~~sh
+docker build -t pocket:rust .
+.venv/bin/python scripts/check-container.py
+~~~
+
+<code>.env</code> is ignored by Git. Do not commit production credentials.
