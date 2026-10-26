@@ -29,6 +29,30 @@ fn check_conditions(
     }
     Ok(())
 }
+// Reject unsupported persistence/security promises instead of silently accepting
+// an encryption, retention, public ACL, or tagging header and storing plain data.
+fn supported_headers(headers: &http::HeaderMap) -> S3Result<()> {
+    for (name, value) in headers {
+        let name = name.as_str();
+        if name.starts_with("x-amz-server-side-encryption")
+            || name.starts_with("x-amz-copy-source-server-side-encryption")
+            || name.starts_with("x-amz-object-lock")
+            || name.starts_with("x-amz-grant-")
+            || name.starts_with("x-amz-tagging")
+            || name == "x-amz-bucket-object-lock-enabled"
+            || (name == "x-amz-acl" && value != "private")
+        {
+            return Err(s3_error!(
+                NotImplemented,
+                "Encryption, retention, ACL grants, and tagging are not supported"
+            ));
+        }
+        if name == "x-amz-storage-class" && value != "STANDARD" {
+            return Err(s3_error!(InvalidStorageClass));
+        }
+    }
+    Ok(())
+}
 impl Store {
     pub async fn listing(
         &self,
@@ -69,6 +93,7 @@ impl S3 for Store {
         &self,
         req: S3Request<CreateBucketInput>,
     ) -> S3Result<S3Response<CreateBucketOutput>> {
+        supported_headers(&req.headers)?;
         let bucket = req.input.bucket;
         if bucket.len() < 3
             || bucket.len() > 63
@@ -154,6 +179,7 @@ impl S3 for Store {
         &self,
         req: S3Request<PutObjectInput>,
     ) -> S3Result<S3Response<PutObjectOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         let checks = crate::checks_from!(i, req.trailing_headers)?;
         if i.server_side_encryption.is_some() {
@@ -213,6 +239,7 @@ impl S3 for Store {
         &self,
         req: S3Request<GetObjectInput>,
     ) -> S3Result<S3Response<GetObjectOutput>> {
+        supported_headers(&req.headers)?;
         let mut i = req.input;
         if i.version_id.as_deref().is_some_and(|v| v != "null") {
             return Err(s3_error!(NoSuchVersion));
@@ -351,6 +378,7 @@ impl S3 for Store {
         &self,
         req: S3Request<HeadObjectInput>,
     ) -> S3Result<S3Response<HeadObjectOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         if i.version_id.as_deref().is_some_and(|v| v != "null") {
             return Err(s3_error!(NoSuchVersion));
@@ -548,6 +576,7 @@ impl S3 for Store {
         &self,
         req: S3Request<CreateMultipartUploadInput>,
     ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         Store::validate_key(&i.key)?;
         if i.server_side_encryption.is_some()
@@ -601,6 +630,7 @@ impl S3 for Store {
         &self,
         req: S3Request<UploadPartInput>,
     ) -> S3Result<S3Response<UploadPartOutput>> {
+        supported_headers(&req.headers)?;
         let mut i = req.input;
         if !(1..=10000).contains(&i.part_number) {
             return Err(s3_error!(InvalidArgument));
@@ -727,6 +757,7 @@ impl S3 for Store {
         &self,
         req: S3Request<CompleteMultipartUploadInput>,
     ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         let requested = i
             .multipart_upload
@@ -964,6 +995,7 @@ impl S3 for Store {
         &self,
         req: S3Request<UploadPartCopyInput>,
     ) -> S3Result<S3Response<UploadPartCopyOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         let CopySource::Bucket {
             bucket,
@@ -991,7 +1023,14 @@ impl S3 for Store {
                 if_unmodified_since: i.copy_source_if_unmodified_since,
                 ..Default::default()
             }))
-            .await?
+            .await
+            .map_err(|e| {
+                if e.code() == &s3s::S3ErrorCode::NotModified {
+                    s3_error!(PreconditionFailed)
+                } else {
+                    e
+                }
+            })?
             .output;
         let uploaded = self
             .upload_part(request(UploadPartInput {
@@ -1064,6 +1103,7 @@ impl S3 for Store {
         &self,
         req: S3Request<CopyObjectInput>,
     ) -> S3Result<S3Response<CopyObjectOutput>> {
+        supported_headers(&req.headers)?;
         let i = req.input;
         let CopySource::Bucket {
             bucket,
@@ -1082,7 +1122,14 @@ impl S3 for Store {
                 if_none_match: i.copy_source_if_none_match,
                 ..Default::default()
             }))
-            .await?
+            .await
+            .map_err(|e| {
+                if e.code() == &s3s::S3ErrorCode::NotModified {
+                    s3_error!(PreconditionFailed)
+                } else {
+                    e
+                }
+            })?
             .output;
         let attrs = if i
             .metadata_directive

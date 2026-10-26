@@ -288,3 +288,20 @@ def test_aws_chunked_checksum_trailer(server,client):
     r=upload(base64.b64encode(b'0000').decode())
     assert r.status_code==400,r.text
     assert client.get_object(Bucket='test-bucket',Key='trailer')['Body'].read()==b'chunked body with trailer'
+
+
+def test_unsupported_storage_promises_are_rejected(client):
+    for options in [{'ServerSideEncryption':'AES256'}, {'SSECustomerAlgorithm':'AES256','SSECustomerKey':b'k'*32}, {'ObjectLockMode':'GOVERNANCE'}, {'Tagging':'secret=yes'}, {'ACL':'public-read'}]:
+        error('NotImplemented',client.put_object,Bucket='test-bucket',Key='unsupported',Body=b'data',**options)
+    error('NoSuchKey',client.get_object,Bucket='test-bucket',Key='unsupported')
+    error('NotImplemented',client.create_multipart_upload,Bucket='test-bucket',Key='unsupported',SSECustomerAlgorithm='AES256',SSECustomerKey=b'k'*32)
+    assert client.list_multipart_uploads(Bucket='test-bucket').get('Uploads',[])==[]
+    error('InvalidStorageClass',client.put_object,Bucket='test-bucket',Key='unsupported',Body=b'data',StorageClass='GLACIER')
+
+
+def test_copy_conditions_and_unversioned_store(client):
+    tag=client.put_object(Bucket='test-bucket',Key='source',Body=b'current')['ETag']
+    error('PreconditionFailed',client.copy_object,Bucket='test-bucket',Key='copy',CopySource={'Bucket':'test-bucket','Key':'source'},CopySourceIfNoneMatch=tag)
+    error('NoSuchVersion',client.get_object,Bucket='test-bucket',Key='source',VersionId='not-a-version')
+    error('NoSuchVersion',client.delete_object,Bucket='test-bucket',Key='source',VersionId='not-a-version')
+    assert client.get_object(Bucket='test-bucket',Key='source',VersionId='null')['Body'].read()==b'current'
