@@ -33,7 +33,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert status['Config']['User']=='65532:65532'
         assert status['HostConfig']['ReadonlyRootfs'] is True
         endpoint=f'http://127.0.0.1:{port}'
-        assert requests.get(endpoint+'/_ui/',auth=(access,secret)).status_code==200
+        assert requests.get(endpoint+'/_ui/').status_code==200
+        session=requests.Session()
+        assert session.post(endpoint+'/_ui/login',json={'access':access,'secret':secret},headers={'X-Pocket-Request':'1'}).status_code==204
+        assert session.get(endpoint+'/_ui/s3/').status_code==200
         s3=boto3.client('s3',endpoint_url=endpoint,aws_access_key_id=access,aws_secret_access_key=secret,region_name='us-east-1',config=Config(s3={'addressing_style':'path'}))
         s3.create_bucket(Bucket='persistent')
         payload=os.urandom(1024*1024)

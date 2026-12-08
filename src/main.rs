@@ -1,7 +1,7 @@
+mod auth;
 mod checks;
 mod s3;
 mod store;
-use base64::Engine;
 use http::{Request, Response, StatusCode, header};
 use hyper::{body::Incoming, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -11,12 +11,11 @@ use s3s::{
     service::{S3Service, S3ServiceBuilder},
 };
 use std::{convert::Infallible, sync::Arc, time::Duration};
-use subtle::ConstantTimeEq;
 
 struct App {
     s3: S3Service,
     web: S3Service,
-    basic: String,
+    auth: auth::Auth,
     slots: Arc<tokio::sync::Semaphore>,
 }
 fn response(status: StatusCode, content: &'static str) -> Response<Body> {
@@ -36,7 +35,22 @@ impl App {
                 "Busy; retry shortly\n",
             ));
         };
-        let resp = self.dispatch(req).await?;
+        let is_gateway = req.uri().path().starts_with("/_ui/s3/");
+        let is_ui = req.uri().path() == "/_ui" || req.uri().path().starts_with("/_ui/");
+        let mut resp = self.dispatch(req).await?;
+        if is_ui {
+            let h = resp.headers_mut();
+            h.insert("x-content-type-options", "nosniff".parse().unwrap());
+            if is_gateway {
+                // Object metadata must not allow private downloads to bypass session checks.
+                h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            } else {
+                h.entry(header::CACHE_CONTROL)
+                    .or_insert("no-store".parse().unwrap());
+            }
+            h.insert("referrer-policy", "no-referrer".parse().unwrap());
+            h.insert("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap());
+        }
         Ok(resp.map(|inner| {
             Body::http_body(GuardedBody {
                 inner,
@@ -62,22 +76,13 @@ impl App {
             return Ok(r);
         }
         if path.starts_with("/_ui/") || path == "/_ui" {
-            let authorized = req
-                .headers()
-                .get(header::AUTHORIZATION)
-                .is_some_and(|v| bool::from(v.as_bytes().ct_eq(self.basic.as_bytes())));
-            if !authorized {
-                let mut r = response(StatusCode::UNAUTHORIZED, "Authentication required\n");
-                r.headers_mut().insert(
-                    header::WWW_AUTHENTICATE,
-                    "Basic realm=\"Pocket\", charset=\"UTF-8\"".parse().unwrap(),
-                );
-                return Ok(r);
-            }
-            if req
-                .headers()
-                .get("sec-fetch-site")
-                .is_some_and(|v| v == "cross-site")
+            let public_asset = matches!(path.as_str(), "/_ui" | "/_ui/" | "/_ui/app.js")
+                && matches!(*req.method(), http::Method::GET | http::Method::HEAD);
+            if !public_asset
+                && req
+                    .headers()
+                    .get("sec-fetch-site")
+                    .is_some_and(|v| v == "cross-site")
             {
                 return Ok(response(
                     StatusCode::FORBIDDEN,
@@ -92,7 +97,33 @@ impl App {
             {
                 return Ok(response(StatusCode::FORBIDDEN, "Missing request header\n"));
             }
-            let mut r = if path == "/_ui/" || path == "/_ui" {
+            if path == "/_ui/login" {
+                return Ok(if req.method() == http::Method::POST {
+                    self.auth.login(req).await
+                } else {
+                    response(StatusCode::METHOD_NOT_ALLOWED, "Use POST\n")
+                });
+            }
+            if path == "/_ui/logout" {
+                return Ok(if req.method() == http::Method::POST {
+                    self.auth.logout(&req)
+                } else {
+                    response(StatusCode::METHOD_NOT_ALLOWED, "Use POST\n")
+                });
+            }
+            if (path.starts_with("/_ui/s3/") || path == "/_ui/session")
+                && !self.auth.authorized(&req)
+            {
+                return Ok(response(StatusCode::UNAUTHORIZED, "Please sign in\n"));
+            }
+            if path == "/_ui/session" {
+                return Ok(if req.method() == http::Method::GET {
+                    response(StatusCode::NO_CONTENT, "")
+                } else {
+                    response(StatusCode::METHOD_NOT_ALLOWED, "Use GET\n")
+                });
+            }
+            let r = if path == "/_ui/" || path == "/_ui" {
                 asset(
                     &req,
                     include_bytes!("../web/index.html"),
@@ -118,7 +149,7 @@ impl App {
                 parts.path_and_query = Some(pq.parse().unwrap());
                 *req.uri_mut() = http::Uri::from_parts(parts).unwrap();
                 req.headers_mut().remove(header::AUTHORIZATION);
-                // The browser gateway accepts only Basic credentials, never query signatures.
+                // The browser gateway accepts only sessions, never query signatures.
                 if req
                     .uri()
                     .query()
@@ -148,18 +179,6 @@ impl App {
             } else {
                 response(StatusCode::NOT_FOUND, "Not found\n")
             };
-            let h = r.headers_mut();
-            h.insert("x-content-type-options", "nosniff".parse().unwrap());
-            h.entry(header::CACHE_CONTROL)
-                .or_insert("no-store".parse().unwrap());
-            h.insert("referrer-policy", "no-referrer".parse().unwrap());
-            h.insert("content-security-policy","default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".parse().unwrap());
-            if path == "/_ui/" || path == "/_ui" {
-                h.insert(
-                    header::CONTENT_TYPE,
-                    "text/html; charset=utf-8".parse().unwrap(),
-                );
-            }
             return Ok(r);
         }
         let mut response = self.s3.call(req).await.unwrap_or_else(|e| {
@@ -167,7 +186,7 @@ impl App {
             response(StatusCode::INTERNAL_SERVER_ERROR, "Request failed\n")
         });
         // A presigned HTML/SVG object shares the UI origin. Never let uploaded
-        // active content execute with the browser's cached Basic credentials.
+        // active content execute with the browser's session cookie.
         response.headers_mut().insert(
             "content-security-policy",
             "sandbox; default-src 'none'; frame-ancestors 'none'"
@@ -296,10 +315,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("POCKET_MAX_REQUESTS must be positive".into());
     }
     let store = store::Store::open(root, durable)?;
-    let basic = format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("{access}:{secret}"))
-    );
+    let cookie_secure: bool = env("POCKET_COOKIE_SECURE", "false")
+        .parse()
+        .map_err(|_| "POCKET_COOKIE_SECURE must be true or false")?;
+    let auth = auth::Auth::new(&access, &secret, cookie_secure);
     let mut builder = S3ServiceBuilder::new(store.clone());
     builder.set_auth(SimpleAuth::from_single(access, secret));
     let mut config = s3s::config::S3Config::default();
@@ -312,7 +331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Arc::new(App {
         s3: builder.build(),
         web: web.build(),
-        basic,
+        auth,
         slots: Arc::new(tokio::sync::Semaphore::new(max_requests)),
     });
     let threads: usize = env("POCKET_THREADS", "0").parse()?;

@@ -1,8 +1,8 @@
-# Pocket
+# Rill
 
-**A compact file server inspired by copyparty.** Pocket pairs a minimal web UI with an S3-compatible API in one small Rust container.
+**A compact file server inspired by copyparty.** Rill pairs a friendly web UI with an S3-compatible API in one small Rust container.
 
-Browse, upload, download, and resume transfers from a minimal browser interface, or use the AWS CLI, boto3, and other S3 clients against the same files.
+Browse, upload, download, and resume transfers from a responsive browser workspace, or use the AWS CLI, boto3, and other S3 clients against the same files.
 
 ## Contents
 
@@ -18,7 +18,7 @@ Browse, upload, download, and resume transfers from a minimal browser interface,
 
 ## Screenshots
 
-Screenshots below show the running app with sample data. The upload examples show real progress and a paused multipart upload.
+![Rill login screen](docs/screenshots/00-login.png)
 
 <table>
 <tr>
@@ -37,7 +37,7 @@ Screenshots below show the running app with sample data. The upload examples sho
 
 ## Quick start
 
-Docker Compose builds and starts Pocket with a persistent volume:
+Docker Compose builds and starts Rill with a persistent volume:
 
 ~~~sh
 cp .env.example .env
@@ -55,17 +55,17 @@ Then start the server:
 docker compose up -d --build
 ~~~
 
-Open [http://localhost:8080/_ui/](http://localhost:8080/_ui/) and sign in with the access key and secret from <code>.env</code>. The S3 endpoint is [http://localhost:8080](http://localhost:8080). In the file browser, click a file name to download it.
+Open [http://localhost:8080/_ui/](http://localhost:8080/_ui/) and use the login screen to sign in with the access key and secret from <code>.env</code>. The S3 endpoint is [http://localhost:8080](http://localhost:8080). In the file browser, click a file name to download it.
 
 Compose stores files and metadata in the persistent pocket-data volume. **docker compose down** keeps the volume; **docker compose down -v** deletes it. The container runs as an unprivileged user with a read-only root filesystem.
 
-Pocket is a **single-user store**: its one configured credential can read, add, overwrite, and delete every object. It does not provide per-user permissions or public listings. Presigned URLs grant temporary access to a specific object.
+Rill is a **single-user store**: its one configured credential can read, add, overwrite, and delete every object. It does not provide per-user permissions or public listings. Presigned URLs grant temporary access to a specific object.
 
-The built-in listener uses HTTP. Put Pocket behind HTTPS before sending credentials over an untrusted network. At a reverse proxy, disable request buffering and allow long upload times.
+The built-in listener uses HTTP. Put Rill behind HTTPS before sending credentials over an untrusted network. For HTTPS deployments, set `POCKET_COOKIE_SECURE=true` so browsers send the session cookie only over HTTPS. At a reverse proxy, disable request buffering and allow long upload times.
 
 ## Use an S3 client
 
-Pocket uses path-style S3 URLs and region us-east-1. Configure your client with the endpoint and credentials from .env.
+Rill uses path-style S3 URLs and region us-east-1. Configure your client with the endpoint and credentials from .env.
 
 ~~~sh
 export AWS_ACCESS_KEY_ID=your-access-key
@@ -97,17 +97,19 @@ s3.upload_file("large.iso", "files", "large.iso")
 s3.download_file("files", "large.iso", "download.iso")
 ~~~
 
-The S3 layer handles request signing and streaming; Pocket stores the objects locally. Presigned GET/PUT URLs work for sharing with clients that can reach the server. The bucket and object you see in the browser are the same resources clients see over S3.
+The S3 layer handles request signing and streaming; Rill stores the objects locally. Presigned GET/PUT URLs work for sharing with clients that can reach the server. The bucket and object you see in the browser are the same resources clients see over S3.
 
 ## Features
 
-- Small, dependency-free browser UI with bucket and folder navigation.
+- Flat black, grey, and green theme with dense file tables and a responsive browser workspace with bucket and folder navigation, readable file sizes and dates, and clear empty and error states.
+- Built-in login screen and sign-out. Browser sessions use HttpOnly, SameSite cookies, expire after 12 hours, and end on server restart. Credentials are not stored in browser storage. S3 clients continue to use signed requests.
+- Filter loaded items by name, sort files, and drag and drop files to upload. For large folders, use **Load more** to search additional items.
 - Streaming uploads and downloads; files are not buffered in memory in full.
 - Resumable multipart uploads. The UI uploads three parts concurrently, retries temporary failures, and can resume completed parts after a disconnect or restart. Reselect the same original file to resume. The browser stores upload IDs in local storage and matches files by name, size, modification time, and sampled content.
 - S3 byte-range downloads, object metadata, listings, presigned URLs, and conditional requests.
 - Atomic replacement: a new object appears only after its body and checksums pass verification.
 - Durable writes by default, with multipart state kept across restarts.
-- Compressed and cached UI assets. The embedded HTML and JavaScript total about 4 KB compressed.
+- Compressed and cached UI assets. The embedded HTML and JavaScript total under 16 KB compressed.
 
 ## S3 compatibility
 
@@ -132,18 +134,21 @@ Limits: 5 GiB per single PUT or part; 5 TiB per completed multipart object; at m
 
 ## Storage and safety
 
-Pocket keeps a SQLite index and immutable object blobs under the data directory. S3 keys are indexed as UTF-8 strings, not treated as paths, so names like a, a/b, and ../name can coexist safely. Do not rename or edit storage files manually.
+Rill keeps a SQLite index and immutable object blobs under the data directory. S3 keys are indexed as UTF-8 strings, not treated as paths, so names like a, a/b, and ../name can coexist safely. Do not rename or edit storage files manually.
 
-With the default durable mode, Pocket syncs each completed blob before acknowledging the write and uses SQLite FULL synchronous mode. Failed uploads keep the prior object intact. Startup removes unreferenced blobs left by interrupted writes; incomplete multipart uploads remain available until completed or aborted.
+With the default durable mode, Rill syncs each completed blob before acknowledging the write and uses SQLite FULL synchronous mode. Failed uploads keep the prior object intact. Startup removes unreferenced blobs left by interrupted writes; incomplete multipart uploads remain available until completed or aborted.
 
-Stop Pocket before backing up the entire data directory, including the index and SQLite WAL files. Multipart completion temporarily needs storage for both parts and the assembled object.
+Stop Rill before backing up the entire data directory, including the index and SQLite WAL files. Multipart completion temporarily needs storage for both parts and the assembled object.
 
 ## Configuration
+
+The executable, environment variables, and volume names retain their original `pocket` / `POCKET_` identifiers for compatibility with existing deployments.
 
 | Variable | Default | Description |
 |---|---|---|
 | <code>POCKET_ACCESS_KEY</code> | Required | S3 access key and browser username; cannot contain a colon |
 | <code>POCKET_SECRET_KEY</code> | Required | S3 secret and browser password; at least 16 characters |
+| <code>POCKET_COOKIE_SECURE</code> | false | Set true behind HTTPS to restrict browser session cookies to secure connections |
 | <code>POCKET_DATA</code> | data (/data in Docker) | Data directory; only one server process may use it |
 | <code>POCKET_ADDR</code> | 0.0.0.0:8080 | Listen address |
 | <code>POCKET_DURABLE</code> | true | Sync data before confirming writes |
@@ -153,7 +158,7 @@ Stop Pocket before backing up the entire data directory, including the index and
 
 ## Performance
 
-Pocket is built to stream large transfers without whole-file buffering. It uses 1 MiB transfer buffers, asynchronous file I/O, backpressure, and concurrent multipart transfers.
+Rill is built to stream large transfers without whole-file buffering. It uses 1 MiB transfer buffers, asynchronous file I/O, backpressure, and concurrent multipart transfers.
 
 A loopback benchmark inside the development container exceeded 10 Gb/s for both upload and download with four concurrent transfers on a 4 GiB memory-backed filesystem. That result demonstrates the application envelope; it does **not** establish sustained throughput on physical 10GbE or persistent storage. A single transfer did not consistently reach 10 Gb/s. For measured results and reproduction steps, see [performance notes](docs/performance.md).
 
@@ -186,5 +191,3 @@ The Dockerfile builds a static musl executable into a scratch runtime image. To 
 docker build -t pocket:rust .
 .venv/bin/python scripts/check-container.py
 ~~~
-
-<code>.env</code> is ignored by Git. Do not commit production credentials.
